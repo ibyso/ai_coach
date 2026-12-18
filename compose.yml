@@ -1,0 +1,25 @@
+services:
+  backend:
+    image: ghcr.io/ibyso/ai-coach-backend:${IMAGE_TAG:-latest}
+    container_name: ai-coach-backend
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    env_file:
+      - .env
+
+    restart: unless-stopped
+
+    networks:
+      - ai-coach-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  ai-coach-network:
+    external: true
