@@ -1,0 +1,60 @@
+# Python 가상환경
+
+.venv/
+venv/
+env/
+
+# Python 캐시
+
+**pycache**/ \*_/**pycache**/
+_.pyc
+_.pyo
+_.pyd
+
+# 테스트 및 개발 도구
+
+tests/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# 환경변수
+
+.env
+.env.\*
+
+# Git
+
+.git/
+.gitignore
+
+# IDE
+
+.vscode/
+.idea/
+
+# 보안 관련 파일
+
+_.pem
+_.key
+_.p12
+_.pfx
+
+# 로그 및 임시 파일
+
+_.log
+_.tmp
+\*.bak
+
+# 빌드 결과물
+
+build/
+dist/
+\*.egg-info/
+
+# 운영 이미지에서 사용하지 않는 파일
+
+requirements.txt
+README.md
