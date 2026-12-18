@@ -1,0 +1,308 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: React Build
+    runs-on: ubuntu-24.04 # 버전 확인
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build React
+        run: npm run build
+
+      - name: Upload frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  backend:
+    name: FastAPI Build
+    runs-on: ubuntu-24.04
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Check Python syntax
+        run: |
+          uv run --locked python -m compileall -q \
+            main.py core graphs repository routers schemas services tests
+
+      - name: Build Docker image
+        run: docker build -t ai-coach-backend:ci .
+
+  publish-image:
+    name: Publish Docker Image to GHCR
+    runs-on: ubuntu-24.04
+
+    needs: [frontend, backend]
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set image name
+        id: image
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ai-coach-backend" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:latest
+            ${{ steps.image.outputs.name }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to Ubuntu
+    runs-on: ubuntu-24.04
+
+    needs: [publish-image]
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_PORT: ${{ secrets.SSH_PORT }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      IMAGE_TAG: ${{ github.sha }}
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Download frontend artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend-dist
+
+      - name: Setup SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" \
+            | tr -d '\r' > ~/.ssh/github_deploy
+
+          chmod 600 ~/.ssh/github_deploy
+
+          printf '%s\n' "$SSH_KNOWN_HOSTS" \
+            | tr -d '\r' > ~/.ssh/known_hosts
+
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Validate SSH private key
+        run: |
+          ssh-keygen -y -P "" \
+            -f ~/.ssh/github_deploy > /dev/null
+
+      - name: Test SSH connection
+        run: |
+          ssh \
+            -i ~/.ssh/github_deploy \
+            -p "$SSH_PORT" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" \
+            'whoami && hostname && docker compose version'
+
+      - name: Prepare deployment directory
+        run: |
+          ssh \
+            -i ~/.ssh/github_deploy \
+            -p "$SSH_PORT" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" \
+            "mkdir -p /opt/ai_coach/releases/$IMAGE_TAG"
+
+      - name: Upload compose file
+        run: |
+          scp \
+            -i ~/.ssh/github_deploy \
+            -P "$SSH_PORT" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            compose.yml \
+            "$SSH_USER@$SSH_HOST:/opt/ai_coach/releases/$IMAGE_TAG/"
+
+      - name: Upload frontend artifact
+        run: |
+          rsync -az \
+            -e "ssh -i ~/.ssh/github_deploy -p $SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+            frontend-dist/ \
+            "$SSH_USER@$SSH_HOST:/opt/ai_coach/releases/$IMAGE_TAG/frontend/"
+
+      - name: Deploy application
+        run: |
+          ssh \
+            -i ~/.ssh/github_deploy \
+            -p "$SSH_PORT" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$IMAGE_TAG'" <<'REMOTE'
+
+          set -euo pipefail
+
+          export IMAGE_TAG="$1"
+
+          cd /opt/ai_coach
+
+          RELEASE_DIR="/opt/ai_coach/releases/$IMAGE_TAG"
+
+          echo "Deploying version: $IMAGE_TAG"
+
+          test -f "$RELEASE_DIR/compose.yml"
+          test -f "$RELEASE_DIR/frontend/index.html"
+          test -r .env
+
+          echo "Validate compose configuration"
+
+          docker compose \
+            -f "$RELEASE_DIR/compose.yml" \
+            --project-directory /opt/ai_coach \
+            config --quiet
+
+          cp "$RELEASE_DIR/compose.yml" compose.yml
+
+          echo "Pull backend image"
+          docker compose pull backend
+
+          echo "Run database migration"
+          docker compose run --rm -T backend alembic upgrade head </dev/null
+
+          echo "Check migration version"
+          docker compose run --rm -T backend alembic current </dev/null
+
+          echo "Start backend container"
+          docker compose up -d --no-deps backend
+
+          echo "Check backend health"
+
+          healthy=false
+
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 5 \
+              http://127.0.0.1:8000/api/health; then
+              healthy=true
+              break
+            fi
+
+            sleep 3
+          done
+
+          if [ "$healthy" != "true" ]; then
+            docker compose logs --tail=100 backend
+            exit 1
+          fi
+
+          echo "Deploy frontend"
+
+          rsync -a \
+            --exclude='/index.html' \
+            "$RELEASE_DIR/frontend/" \
+            /var/www/ai_coach/
+
+          install -m 644 \
+            "$RELEASE_DIR/frontend/index.html" \
+            /var/www/ai_coach/index.html.next
+
+          mv -f \
+            /var/www/ai_coach/index.html.next \
+            /var/www/ai_coach/index.html
+
+          echo "Check Nginx"
+
+          curl -fsS --max-time 10 \
+            http://127.0.0.1/api/health
+
+          curl -fsS --max-time 10 \
+            http://127.0.0.1/ \
+            > /dev/null
+
+          printf '%s\n' "$IMAGE_TAG" > deployed-version
+
+          docker compose ps
+
+          echo "Deployment completed: $IMAGE_TAG"
+
+          REMOTE
