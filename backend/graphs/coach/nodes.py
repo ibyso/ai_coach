@@ -10,16 +10,28 @@ from .state import ExamState
 
 from dataclasses import dataclass
 import random
+from typing import Protocol
 
 MIN_SCORE = 0.45
 MIN_RELEVANCE = 0.9
 
 
+class ChunkSource(Protocol):
+    """
+    ... : 선언이고, 실제 구현은 다른 곳에 해놨어
+    """
+
+    def chunks(self, document_id: int) -> list[Document]: ...
+    def get(self, chunk_id: int, document_id: int) -> Document | None: ...
+    def search(
+        self, document_id: int, query: str, k: int
+    ) -> list[tuple[Document, float]]: ...
+
+
 @dataclass
 class Deps:
     llm: BaseChatModel
-    vector_store: VectorStore
-    documents: list[Document]
+    source: ChunkSource
 
 
 def to_context(doc) -> dict:
@@ -42,8 +54,7 @@ def make_nodes(deps: Deps) -> dict:
         | deps.llm
         | StrOutputParser()
     )
-    documents = deps.documents
-    chunk_by_id = {d.metadata["chunk_id"]: d for d in documents}
+    source = deps.source
 
     def grade(state: ExamState) -> dict:
         # 문제 가져오기
@@ -90,10 +101,13 @@ def make_nodes(deps: Deps) -> dict:
     def prepare(state: ExamState) -> dict:
         """문제 수 만큼 자료 추출(조각 하나가 문제 하나)"""
         topic = state.get("topic", "").strip()
+        documents = source.chunks(state["document_id"])
         n = len(documents)
         # 사용자가 요청한 문제 수(없으면 5) => min( , n) => n 보다 많이 낼수 없게 => 최소 1문제
         requested = state.get("limit", 5)
         limit = max(1, min(requested, n))
+        print(f"state {state}")
+        print(f"문서 개수 {n}, limit={requested}")
 
         reset = {
             "requested": requested,
@@ -106,8 +120,8 @@ def make_nodes(deps: Deps) -> dict:
         }
 
         if topic:
-            scored = deps.vector_store.similarity_search_with_score(
-                rewrite_chain.invoke(topic), k=n
+            scored = source.search(
+                state["document_id"], rewrite_chain.invoke(topic), k=n
             )
             top = scored[0][1]
             if top < MIN_SCORE:
@@ -144,11 +158,14 @@ def make_nodes(deps: Deps) -> dict:
     # 다시풀기 노드
     def prepare_retry(state: ExamState) -> dict:
         # 틀린문제의 자료로 다음 회차의 시험문제 목록 생성
-        wrong = [it for it in state["result"]["items"] if not it["correct"]]      
+        wrong = [it for it in state["result"]["items"] if not it["correct"]]
 
         contexts = []
         for it in wrong:
-            ctx = to_context(chunk_by_id[it["chunk_id"]])
+            doc = source.get(it["chunk_id"], state["document_id"])
+            if doc is None:
+                continue
+            ctx = to_context(doc)
             ctx["prev_question"] = it["question"]
             ctx["concept"] = it["concept"]
             contexts.append(ctx)

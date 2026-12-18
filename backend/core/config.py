@@ -12,8 +12,9 @@ class Settings(BaseSettings):
     oracle_service: str = Field(alias="ORACLE_SERVICE")
     oracle_port: str = Field(alias="ORACLE_PORT")
     openai_model: str = Field(alias="OPENAI_MODEL")
+    openai_api_key: str = Field(alias="OPENAI_API_KEY")
     openai_embedding_model: str = Field(alias="OPENAI_EMBEDDING_MODEL")
-    pdf_path: str = Field(alias="PDF_PATH")
+    # pdf_path: str = Field(alias="PDF_PATH")
 
     @property
     def oracle_dsn(self) -> str:

@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from schemas.exam import ExamSheet, ExamStartRequest, AnswerSubmitRequest
 from services import exam_service
-from core.deps import StudyGraph
+from core.deps import StudyGraph, DocumentRepo, ExamRepo
 from fastapi.responses import StreamingResponse
 
 router = APIRouter(prefix="/api/exams", tags=["exams"])
@@ -17,31 +17,48 @@ def _sse_response(events) -> StreamingResponse:
 
 
 @router.post("", response_model=ExamSheet)
-def start_exam(body: ExamStartRequest, graph: StudyGraph):
-    return exam_service.start_exam(graph=graph, topic=body.topic, limit=body.limit)
+def start_exam(
+    body: ExamStartRequest, graph: StudyGraph, docs: DocumentRepo, exams: ExamRepo
+):
+    return exam_service.start_exam(
+        graph=graph,
+        topic=body.topic,
+        limit=body.limit,
+        docs=docs,
+        exams=exams,
+        document_id=body.document_id,
+    )
 
 
 @router.get("/{exam_id}")
-def get_exam(exam_id: str, graph: StudyGraph):
-    return exam_service.get_exam(graph=graph, exam_id=exam_id)
+def get_exam(exam_id: str, graph: StudyGraph, exams: ExamRepo):
+    return exam_service.get_exam(graph=graph, exam_id=exam_id, exams=exams)
 
 
 @router.post("/{exam_id}/answers")
-def submit_answers(exam_id: str, graph: StudyGraph, body: AnswerSubmitRequest):
+def submit_answers(
+    exam_id: str, graph: StudyGraph, body: AnswerSubmitRequest, exams: ExamRepo
+):
     return exam_service.submit_answers(
-        graph=graph, exam_id=exam_id, answers=body.answers
+        graph=graph, exam_id=exam_id, answers=body.answers, exams=exams
     )
 
 
 @router.post("/{exam_id}/retry")
-def retry_exam(exam_id: str, graph: StudyGraph):
-    return exam_service.retry_exam(exam_id=exam_id, graph=graph)
+def retry_exam(exam_id: str, graph: StudyGraph, exams: ExamRepo):
+    return exam_service.retry_exam(exam_id=exam_id, graph=graph, exams=exams)
 
 
 @router.post("/stream")
-def start_exam_stream(body: ExamStartRequest, graph: StudyGraph):
+def start_exam_stream(body: ExamStartRequest, graph: StudyGraph, exams: ExamRepo):
     return _sse_response(
-        exam_service.stream_start(graph=graph, topic=body.topic, limit=body.limit)
+        exam_service.stream_start(
+            graph=graph,
+            topic=body.topic,
+            limit=body.limit,
+            exams=exams,
+            document_id=body.document_id,
+        )
     )
 
 

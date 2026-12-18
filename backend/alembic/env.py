@@ -5,6 +5,10 @@ from sqlalchemy import pool
 
 from alembic import context
 
+from repository.database import Base, engine
+from repository.model.document import CoachDocument, CoachChunk
+from repository.model.exam import CoachExam, CoachExamItem, CoachExamRound
+
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
@@ -18,12 +22,16 @@ if config.config_file_name is not None:
 # for 'autogenerate' support
 # from myapp import mymodel
 # target_metadata = mymodel.Base.metadata
-target_metadata = None
+target_metadata = Base.metadata
 
-# other values from the config, defined by the needs of env.py,
-# can be acquired:
-# my_important_option = config.get_main_option("my_important_option")
-# ... etc.
+# 벡터테이블과 LangGraph 체크포인트 테이블은 관리 안함
+MANAGED_TABLES = set(Base.metadata.tables)
+
+
+def include_object(object, name, type_, reflected, compare_to):
+    if type == "table":
+        return name in MANAGED_TABLES
+    return True
 
 
 def run_migrations_offline() -> None:
@@ -38,12 +46,13 @@ def run_migrations_offline() -> None:
     script output.
 
     """
-    url = config.get_main_option("sqlalchemy.url")
+
     context.configure(
-        url=url,
+        url=engine.url.render_as_string(hide_password=False),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        include_object=include_object,
     )
 
     with context.begin_transaction():
@@ -57,15 +66,11 @@ def run_migrations_online() -> None:
     and associate a connection with the context.
 
     """
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-
-    with connectable.connect() as connection:
+    with engine.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_object,
         )
 
         with context.begin_transaction():

@@ -43,5 +43,5 @@ def create_oracle_pool(min_size: int = 1, max_size: int = 4) -> oracledb.Connect
         password=s.oracle_password,
         dsn=s.oracle_dsn,
         min=min_size,
-        max_size=max_size,
+        max=max_size,
     )

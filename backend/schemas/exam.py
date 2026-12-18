@@ -7,6 +7,7 @@ Phase = Literal["generating", "answer", "result"]
 
 # 요청
 class ExamStartRequest(BaseModel):
+    document_id: int = Field(description="출제 자료")
     topic: str = Field(default="", description="비우면 AI 직접 출제")
     limit: int = Field(default=5, description="문제 수(1~30)", ge=1, le=30)
 

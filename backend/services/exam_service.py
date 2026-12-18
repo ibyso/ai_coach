@@ -3,6 +3,9 @@ from langgraph.graph.state import CompiledStateGraph
 from uuid import uuid4
 from core.exceptions import ConflictError, InvalidRequestError, NotFoundError
 import json
+from repository.document_repository import DocumentRepository
+from repository.exam_repository import ExamRepository
+from services.document_service import get_ready, delete, list_document, upload
 
 MAX_ROUND = 3  # 본시험1회 + 다시풀기 2회
 
@@ -25,7 +28,7 @@ def _to_sheet(exam_id: str, state: dict) -> ExamSheet:
     )
 
 
-def _load(graph: CompiledStateGraph, exam_id: str) -> dict:
+def _load(graph: CompiledStateGraph, exams: ExamRepository, exam_id: str) -> dict:
     """체크포인터에 저장된 상태 가져오기"""
     state = graph.get_state(_config(exam_id)).values
     if not state:
@@ -109,15 +112,29 @@ def _to_result(exam_id: str, state: dict) -> ExamResult:
     )
 
 
-def start_exam(graph: CompiledStateGraph, topic: str, limit: int) -> ExamSheet:
+def start_exam(
+    graph: CompiledStateGraph,
+    docs: DocumentRepository,
+    exams: ExamRepository,
+    document_id: int,
+    topic: str,
+    limit: int,
+) -> ExamSheet:
+    """시험시작 : 자료 선택, 문제 생성"""
+    get_ready(docs=docs, document_id=document_id)
     exam_id = str(uuid4())
-    state = graph.invoke({"topic": topic, "limit": limit}, _config(exam_id))
+    exams.create(exam_id, document_id, topic, limit)
+    state = graph.invoke(
+        {"document_id": document_id, "topic": topic, "limit": limit}, _config(exam_id)
+    )
     return _to_sheet(exam_id=exam_id, state=state)
 
 
-def get_exam(graph: CompiledStateGraph, exam_id: str) -> ExamStatus:
+def get_exam(
+    graph: CompiledStateGraph, exams: ExamRepository, exam_id: str
+) -> ExamStatus:
     """현재 상태 조회"""
-    state = _load(graph, exam_id)
+    state = _load(graph, exams, exam_id)
     phase = state.get("phase", "generating")
 
     return ExamStatus(
@@ -131,10 +148,13 @@ def get_exam(graph: CompiledStateGraph, exam_id: str) -> ExamStatus:
 
 
 def submit_answers(
-    graph: CompiledStateGraph, exam_id: str, answers: list[int | None]
+    graph: CompiledStateGraph,
+    exams: ExamRepository,
+    exam_id: str,
+    answers: list[int | None],
 ) -> ExamResult:
     """답안 제출 -> 채점"""
-    state = _load(graph, exam_id)
+    state = _load(graph, exams, exam_id)
     if state.get("phase") != "answer":
         raise ConflictError("답안을 제출할 수 있는 상태가 아닙니다.")
     if len(answers) != len(state.get("questions")):
@@ -143,12 +163,16 @@ def submit_answers(
         )
 
     state = graph.invoke({"answers": answers}, _config(exam_id))
+    # 학습기록 db 저장
+    exams.save_round(exam_id, state.get("round", 1), state["result"])
     return _to_result(exam_id, state)
 
 
-def retry_exam(graph: CompiledStateGraph, exam_id: str) -> ExamSheet:
+def retry_exam(
+    graph: CompiledStateGraph, exams: ExamRepository, exam_id: str
+) -> ExamSheet:
     """틀린 개념으로 다음 회차 생성"""
-    state = _load(graph, exam_id)
+    state = _load(graph, exams, exam_id)
     if state.get("phase") != "result":
         raise ConflictError("채점이 끝난 뒤에만 다시 풀 수 있습니다.")
     if not state.get("result").get("wrong_concepts"):
@@ -161,8 +185,18 @@ def retry_exam(graph: CompiledStateGraph, exam_id: str) -> ExamSheet:
     return _to_sheet(exam_id, state)
 
 
-def stream_start(graph: CompiledStateGraph, topic: str, limit: int):
-    return _stream(graph, str(uuid4()), {"topic": topic, "limit": limit})
+def stream_start(
+    graph: CompiledStateGraph,
+    exams: ExamRepository,
+    document_id: int,
+    topic: str,
+    limit: int,
+):
+    exam_id = str(uuid4())
+    exams.create(exam_id, document_id, topic, limit)
+    return _stream(
+        graph, exam_id, {"document_id": document_id, "topic": topic, "limit": limit}
+    )
 
 
 def stream_retry(graph: CompiledStateGraph, exam_id: str):
